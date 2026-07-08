@@ -14,9 +14,23 @@ __pycache__/
 *.pt
 *.h5
 
+# Source documents (invoices, scans, screenshots) — never commit
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*.tif
+*.tiff
+*.bmp
+*.webp
+Screenshot*
+
 # Output files (keep .gitkeep)
 output/*
 !output/.gitkeep
+
+# OCR cache (intermediate, hidden)
+.invoice_cache/
 
 # OS
 .DS_Store

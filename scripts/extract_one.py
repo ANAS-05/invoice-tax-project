@@ -1,12 +1,14 @@
-"""Entry point for step 2: extract structured fields from OCR text.
+"""Entry point for step 2: extract structured fields from an OCR cache.
+
+Reads ``.invoice_cache/<stem>.ocr.json`` (written by step 1), runs the
+LLM, and writes a clean ``output/<stem>.json`` containing ONLY the 11
+fields from the project spec (``output.txt``).
 
 Usage:
-    uv run python scripts/extract_one.py output/invoice1.txt
-    uv run python scripts/extract_one.py output/invoice1.txt --provider mock
-    uv run python scripts/extract_one.py output/invoice1.txt --output-dir output/
-
-The input may be the .txt (preferred) or the .json from step 1; for .json
-inputs, the paragraph text is reconstructed from the JSON.
+    uv run python scripts/extract_one.py Medwise
+    uv run python scripts/extract_one.py Medwise --provider gemini
+    uv run python scripts/extract_one.py Medwise --provider mock
+    uv run python scripts/extract_one.py Medwise --cache-dir .invoice_cache --output-dir output
 """
 
 from __future__ import annotations
@@ -16,27 +18,29 @@ import json
 import sys
 from pathlib import Path
 
-from invoice_ocr.config import OUTPUT_DIR
+from invoice_ocr.config import INVOICE_CACHE_DIR, OUTPUT_DIR
 from invoice_ocr.llm.base import LLMClient
 from invoice_ocr.llm.mock import MockLLMClient
-from invoice_ocr.pipeline.run_structured import run_structured_extraction
-from invoice_ocr.utils.files import resolve_under_root
+from invoice_ocr.utils.files import ensure_dir, resolve_under_root
 
 
 def _project_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def _load_text(path: Path) -> str:
-    if path.suffix.lower() == ".json":
-        data = json.loads(path.read_text(encoding="utf-8"))
-        # Prefer paragraph-merged text; fall back to per-word detections.
-        if "paragraphs" in data and data["paragraphs"]:
-            return "\n".join(p["text"] for p in data["paragraphs"])
-        if "detections" in data:
-            return "\n".join(d["text"] for d in data["detections"])
+def _load_prompt_text(cache_path: Path) -> str:
+    """Build LLM prompt text from an OCR cache's per-page text arrays."""
+    data = json.loads(cache_path.read_text(encoding="utf-8"))
+    pages = data.get("pages", [])
+    if not pages:
         return ""
-    return path.read_text(encoding="utf-8")
+    chunks: list[str] = []
+    for page in pages:
+        page_num = page.get("page_number")
+        if len(pages) > 1 and page_num is not None:
+            chunks.append(f"--- Page {page_num} ---")
+        chunks.extend(page.get("text", []))
+    return "\n".join(chunks)
 
 
 def _make_client(provider: str, model: str | None, api_key: str | None) -> LLMClient:
@@ -61,18 +65,24 @@ def _make_client(provider: str, model: str | None, api_key: str | None) -> LLMCl
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Extract structured invoice fields from OCR text via an LLM.",
+        description="Extract the 11 structured invoice fields from an OCR cache via an LLM.",
     )
     parser.add_argument(
-        "input",
+        "stem",
+        type=str,
+        help="Source stem (e.g. 'Medwise'). Reads <cache_dir>/<stem>.ocr.json.",
+    )
+    parser.add_argument(
+        "--cache-dir",
         type=Path,
-        help="Path to OCR text (.txt) or JSON (.json) from step 1.",
+        default=INVOICE_CACHE_DIR,
+        help="Directory containing the OCR cache (default: ./.invoice_cache).",
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
         default=OUTPUT_DIR,
-        help="Directory to write <stem>.structured.json (default: ./output).",
+        help="Directory to write the final <stem>.json (default: ./output).",
     )
     parser.add_argument(
         "--provider",
@@ -90,11 +100,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Override the API key (otherwise reads GEMINI_API_KEY/GOOGLE_API_KEY or .env).",
     )
-    parser.add_argument(
-        "--input-as-text",
-        action="store_true",
-        help="Treat the input file as raw text even if it ends in .json.",
-    )
     return parser.parse_args(argv)
 
 
@@ -102,32 +107,35 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
     root = _project_root()
-    input_path = resolve_under_root(args.input, root)
-    if not input_path.exists():
-        print(f"[error] input not found: {input_path}", file=sys.stderr)
+    cache_dir = resolve_under_root(args.cache_dir, root)
+    output_dir = resolve_under_root(args.output_dir, root)
+    cache_path = cache_dir / f"{args.stem}.ocr.json"
+
+    if not cache_path.exists():
+        print(f"[error] OCR cache not found: {cache_path}", file=sys.stderr)
+        print(f"        Run: uv run python scripts/ocr_one.py <source.pdf>", file=sys.stderr)
         return 1
 
-    text = _load_text(input_path) if not args.input_as_text else input_path.read_text(encoding="utf-8")
+    text = _load_prompt_text(cache_path)
     if not text.strip():
-        print(f"[error] input is empty: {input_path}", file=sys.stderr)
+        print(f"[error] OCR cache is empty: {cache_path}", file=sys.stderr)
         return 1
-
-    # Write into a sibling .txt so the structured pipeline sees a flat file.
-    # We pick a stem derived from the input so the output is predictable.
-    scratch_dir = args.output_dir / "_input_cache"
-    scratch_dir.mkdir(parents=True, exist_ok=True)
-    scratch_text_path = scratch_dir / f"{input_path.stem}.txt"
-    scratch_text_path.write_text(text, encoding="utf-8")
 
     client = _make_client(args.provider, args.model, args.api_key)
-    print(f"[llm] input:   {input_path}")
+    print(f"[llm] cache:    {cache_path}")
     print(f"[llm] provider: {client.name}")
-    print(f"[llm] output:  {args.output_dir}")
 
-    out = run_structured_extraction(scratch_text_path, args.output_dir, client)
-    print(f"[llm] wrote:   {out.output_path}")
+    fields = client.extract(text)
+
+    ensure_dir(output_dir)
+    out_path = output_dir / f"{args.stem}.json"
+    out_path.write_text(
+        json.dumps(fields.to_json_dict(), indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    print(f"[llm] wrote:    {out_path}")
     print(f"[llm] fields:")
-    for k, v in out.fields.to_json_dict().items():
+    for k, v in fields.to_json_dict().items():
         print(f"           {k}: {v}")
     return 0
 

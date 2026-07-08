@@ -1,10 +1,12 @@
-"""Entry point for step 1: OCR a single invoice image.
+"""Entry point for step 1: OCR a single invoice image or PDF.
+
+Writes a single consolidated ``<stem>.result.json`` to the output dir.
 
 Usage:
-    uv run python scripts/ocr_one.py <path-to-image>
-    uv run python scripts/ocr_one.py <path-to-image> --output-dir output/
-    uv run python scripts/ocr_one.py <path-to-image> --min-confidence 0.3
-    uv run python scripts/ocr_one.py <path-to-image> --gpu
+    uv run python scripts/ocr_one.py <path-to-image-or-pdf>
+    uv run python scripts/ocr_one.py <path-to-image-or-pdf> --output-dir output/
+    uv run python scripts/ocr_one.py <path-to-image-or-pdf> --min-confidence 0.3
+    uv run python scripts/ocr_one.py <path-to-image-or-pdf> --gpu
 """
 
 from __future__ import annotations
@@ -13,9 +15,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from invoice_ocr.config import OCR_LANGS, OUTPUT_DIR
-from invoice_ocr.ocr.easyocr_engine import EasyOcrEngine
-from invoice_ocr.pipeline.run_ocr import run_ocr_on_image
+from invoice_ocr.config import INVOICE_CACHE_DIR, OCR_LANGS
+from invoice_ocr.ocr.paddle_engine import PaddleOcrEngine
+from invoice_ocr.pipeline.run_ocr import run_ocr
 from invoice_ocr.utils.files import is_supported_image, resolve_under_root
 
 
@@ -25,18 +27,18 @@ def _project_root() -> Path:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run EasyOCR on a single invoice image and dump text + JSON.",
+        description="Run PaddleOCR on a single invoice image or PDF; writes a single result.json.",
     )
     parser.add_argument(
-        "image",
+        "source",
         type=Path,
-        help="Path to a PNG/JPEG invoice image (absolute or relative to project root).",
+        help="Path to a PNG/JPEG/PDF invoice source (absolute or relative to project root).",
     )
     parser.add_argument(
-        "--output-dir",
+        "--cache-dir",
         type=Path,
-        default=OUTPUT_DIR,
-        help="Directory to write outputs (default: ./output).",
+        default=INVOICE_CACHE_DIR,
+        help="Directory to write the OCR cache (default: ./.invoice_cache, gitignored).",
     )
     parser.add_argument(
         "--lang",
@@ -62,35 +64,33 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
     root = _project_root()
-    image_path = resolve_under_root(args.image, root)
+    source_path = resolve_under_root(args.source, root)
 
-    if not image_path.exists():
-        print(f"[error] image not found: {image_path}", file=sys.stderr)
+    if not source_path.exists():
+        print(f"[error] source not found: {source_path}", file=sys.stderr)
         return 1
-    if not is_supported_image(image_path):
-        print(f"[error] unsupported image suffix: {image_path}", file=sys.stderr)
+    if not is_supported_image(source_path):
+        print(f"[error] unsupported source suffix: {source_path}", file=sys.stderr)
         return 1
 
     langs = args.lang if args.lang else OCR_LANGS
-    engine = EasyOcrEngine(langs=langs, gpu=args.gpu)
+    engine = PaddleOcrEngine(lang=langs[0], gpu=args.gpu)
 
-    print(f"[ocr] image:          {image_path}")
+    print(f"[ocr] source:         {source_path}")
     print(f"[ocr] langs:          {langs}")
     print(f"[ocr] min-confidence: {args.min_confidence}")
-    print(f"[ocr] output:         {args.output_dir}")
+    print(f"[ocr] cache:          {args.cache_dir}")
 
-    outputs = run_ocr_on_image(
-        image_path,
-        args.output_dir,
+    outputs = run_ocr(
+        source_path,
+        args.cache_dir,
         engine,
         min_confidence=args.min_confidence,
     )
 
-    print(f"[ocr] word detections: {outputs.detections}")
+    print(f"[ocr] pages:           {outputs.pages}")
     print(f"[ocr] paragraphs kept: {outputs.paragraphs}")
-    print(f"[ocr] wrote:           {outputs.text_path}")
-    print(f"[ocr] wrote:           {outputs.paragraphs_json_path}")
-    print(f"[ocr] wrote:           {outputs.json_path}")
+    print(f"[ocr] wrote:           {outputs.cache_path}")
     return 0
 
 

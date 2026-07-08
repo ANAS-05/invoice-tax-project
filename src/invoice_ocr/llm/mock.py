@@ -78,16 +78,33 @@ class MockLLMClient:
         if m:
             grand_total = m.group(1)
 
-        # 4. Tax total: prefer explicit label, else sum CGST + SGST (or IGST).
+        # 4. Tax components.
+        cgst_match = _CGST_RE.search(text)
+        sgst_match = _SGST_RE.search(text)
+        igst_match = _IGST_RE.search(text)
+        cgst_amt = cgst_match.group(1) if cgst_match else None
+        sgst_amt = sgst_match.group(1) if sgst_match else None
+        igst_amt = igst_match.group(1) if igst_match else None
+
+        cgst_dec = _to_number(cgst_amt) if cgst_amt else None
+        sgst_dec = _to_number(sgst_amt) if sgst_amt else None
+        igst_dec = _to_number(igst_amt) if igst_amt else None
+
+        # 5. Tax type: IGST if present, else CGST+SGST.
+        if igst_dec is not None and cgst_dec is None and sgst_dec is None:
+            tax_type = "IGST"
+        elif cgst_dec is not None and sgst_dec is not None:
+            tax_type = "CGST_SGST"
+        else:
+            tax_type = None
+
+        # 6. Tax total: prefer explicit label, else sum components.
         tax_total = None
         m = _TAX_TOTAL_RE.search(text)
         if m:
             tax_total = m.group(1)
         else:
-            cgst = _to_number(_CGST_RE.search(text).group(1)) if _CGST_RE.search(text) else None
-            sgst = _to_number(_SGST_RE.search(text).group(1)) if _SGST_RE.search(text) else None
-            igst = _to_number(_IGST_RE.search(text).group(1)) if _IGST_RE.search(text) else None
-            parts = [v for v in (cgst, sgst, igst) if v is not None]
+            parts = [v for v in (cgst_dec, sgst_dec, igst_dec) if v is not None]
             if parts:
                 tax_total = f"{sum(parts):.2f}"
 
@@ -96,4 +113,8 @@ class MockLLMClient:
             gst_number=gst,
             grand_total=grand_total,
             tax_total=tax_total,
+            tax_type=tax_type,
+            cgst_amount=cgst_amt,
+            sgst_amount=sgst_amt,
+            igst_amount=igst_amt,
         )

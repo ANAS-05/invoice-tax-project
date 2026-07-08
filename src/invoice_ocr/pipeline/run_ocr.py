@@ -1,30 +1,30 @@
-"""Step-1 pipeline: OCR a single invoice image.
+"""Step-1 pipeline: OCR a single invoice image or PDF.
 
-Produces two artifacts per image:
-    - <stem>.txt  : paragraph-merged, confidence-filtered, reading-order text
-    - <step>.json : full per-word detections with bbox + confidence (unsorted,
-                    spatial info preserved for the LLM step)
+Writes an OCR cache to ``.invoice_cache/<stem>.ocr.json`` (gitignored)
+containing the per-page text and paragraph bboxes. Step 2 reads this
+cache to build the LLM prompt.
 
-A second JSON, ``<stem>.paragraphs.json``, holds the paragraph-merged view
-with bboxes for cases where the LLM benefits from grouped cells.
+The cache is intentionally hidden from ``output/`` so the final output
+directory only contains the user-facing structured result file.
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
-from invoice_ocr.ocr.easyocr_engine import EasyOcrEngine, OcrResult
-from invoice_ocr.utils.files import ensure_dir
+from invoice_ocr.config import INVOICE_CACHE_DIR
+from invoice_ocr.ocr.paddle_engine import OcrResult, PaddleOcrEngine
+from invoice_ocr.ocr.pdf import render_pdf_pages
+from invoice_ocr.utils.files import ensure_dir, is_pdf
 
 
 @dataclass(frozen=True)
 class PipelineOutputs:
-    text_path: Path
-    json_path: Path
-    paragraphs_json_path: Path
-    detections: int
+    cache_path: Path
+    pages: int
     paragraphs: int
 
 
@@ -78,66 +78,83 @@ def filter_by_confidence(
     return [r for r in results if r.confidence >= min_confidence]
 
 
-def run_ocr_on_image(
-    image_path: Path,
-    output_dir: Path,
-    engine: EasyOcrEngine,
+def _ocr_single_source(
+    source,
+    engine: PaddleOcrEngine,
+    min_confidence: float,
+) -> list[OcrResult]:
+    """Run OCR on a single image source and return reading-ordered paragraphs."""
+    paragraphs = engine.read_paragraph(source)
+    paragraphs_filtered = filter_by_confidence(paragraphs, min_confidence)
+    return sort_reading_order(paragraphs_filtered)
+
+
+def run_ocr(
+    source_path: Path,
+    cache_dir: Path,
+    engine: PaddleOcrEngine,
     min_confidence: float = 0.0,
 ) -> PipelineOutputs:
-    """Run OCR on ``image_path`` and write text + JSON dumps."""
-    image_path = Path(image_path)
-    output_dir = ensure_dir(Path(output_dir))
+    """Run OCR on ``source_path`` (image or PDF) and write the OCR cache."""
+    source_path = Path(source_path)
+    cache_dir = ensure_dir(Path(cache_dir))
 
-    # Detail pass: per-word, preserves spatial info for the LLM step.
-    detail = engine.read_detail(image_path)
+    if is_pdf(source_path):
+        rendered = render_pdf_pages(source_path)
+        page_sources: list = [p.image for p in rendered]
+    else:
+        page_sources = [source_path]
 
-    # Paragraph pass: groups nearby words into cells; more robust on
-    # columnar invoice tables. Used for the human-readable .txt.
-    paragraphs = engine.read_paragraph(image_path)
+    paragraphs_by_page: list[list[OcrResult]] = [
+        _ocr_single_source(page_source, engine, min_confidence)
+        for page_source in page_sources
+    ]
 
-    paragraphs_filtered = filter_by_confidence(paragraphs, min_confidence)
-    paragraphs_ordered = sort_reading_order(paragraphs_filtered)
-
-    stem = image_path.stem
-    text_path = output_dir / f"{stem}.txt"
-    json_path = output_dir / f"{stem}.json"
-    paragraphs_json_path = output_dir / f"{stem}.paragraphs.json"
-
-    text_path.write_text(
-        "\n".join(r.text for r in paragraphs_ordered) + ("\n" if paragraphs_ordered else ""),
-        encoding="utf-8",
+    return _write_cache(
+        source=str(source_path),
+        paragraphs_by_page=paragraphs_by_page,
+        cache_dir=cache_dir,
+        stem=source_path.stem,
+        min_confidence=min_confidence,
     )
 
-    json_path.write_text(
-        json.dumps(
-            {
-                "image": str(image_path),
-                "min_confidence": min_confidence,
-                "detections": [r.to_dict() for r in detail],
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
 
-    paragraphs_json_path.write_text(
-        json.dumps(
-            {
-                "image": str(image_path),
-                "min_confidence": min_confidence,
-                "paragraphs": [r.to_dict() for r in paragraphs_ordered],
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
+def _write_cache(
+    source: str,
+    paragraphs_by_page: list[list[OcrResult]],
+    cache_dir: Path,
+    stem: str,
+    min_confidence: float,
+) -> PipelineOutputs:
+    cache_path = cache_dir / f"{stem}.ocr.json"
+
+    pages_payload = [
+        {
+            "page_number": idx,
+            "text": [r.text for r in page_paragraphs],
+            "paragraphs": [r.to_dict() for r in page_paragraphs],
+        }
+        for idx, page_paragraphs in enumerate(paragraphs_by_page, start=1)
+    ]
+
+    payload = {
+        "source": source,
+        "min_confidence": min_confidence,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "pages": pages_payload,
+        "summary": {
+            "pages": len(paragraphs_by_page),
+            "paragraphs": sum(len(p) for p in paragraphs_by_page),
+        },
+    }
+
+    cache_path.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
 
     return PipelineOutputs(
-        text_path=text_path,
-        json_path=json_path,
-        paragraphs_json_path=paragraphs_json_path,
-        detections=len(detail),
-        paragraphs=len(paragraphs_ordered),
+        cache_path=cache_path,
+        pages=len(paragraphs_by_page),
+        paragraphs=sum(len(p) for p in paragraphs_by_page),
     )

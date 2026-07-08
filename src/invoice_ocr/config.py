@@ -17,7 +17,10 @@ PROJECT_ROOT: Path = _project_root()
 
 DATA_DIR: Path = PROJECT_ROOT / "data" / "invoices"
 OUTPUT_DIR: Path = PROJECT_ROOT / "output"
+INVOICE_CACHE_DIR: Path = PROJECT_ROOT / ".invoice_cache"
 
 OCR_LANGS: list[str] = ["en"]
 
-SUPPORTED_IMAGE_SUFFIXES: tuple[str, ...] = (".png", ".jpg", ".jpeg")
+SUPPORTED_IMAGE_SUFFIXES: tuple[str, ...] = (".png", ".jpg", ".jpeg", ".pdf")
+
+PDF_DPI: int = 300

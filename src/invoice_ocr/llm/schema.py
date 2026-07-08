@@ -1,4 +1,7 @@
-"""Pydantic schema for extracted invoice fields."""
+"""Pydantic schema for extracted invoice fields.
+
+Field order matches the user's spec in ``output.txt`` exactly.
+"""
 
 from __future__ import annotations
 
@@ -6,40 +9,54 @@ from pydantic import BaseModel, Field
 
 
 class InvoiceFields(BaseModel):
-    """Header-level fields we want from every invoice.
+    """The 11 fields per the project's output spec."""
 
-    All values are strings (or null) so the model can return them as-is from
-    raw OCR; downstream code is responsible for parsing numeric values.
-    """
-
-    invoice_number: str | None = Field(
-        default=None, description="Invoice / bill number, e.g. 'INV-2026-0001'"
+    gst_number: str | None = Field(
+        default=None,
+        description="Seller GSTIN, 15-char alphanumeric, e.g. '36AAHFN9185K1Z5'",
     )
     invoice_date: str | None = Field(
         default=None,
-        description="Invoice date in DD-MM-YYYY or DD/MM/YYYY format, e.g. '04-07-2026'",
+        description="Invoice date in DD-MM-YYYY format, e.g. '04-07-2026'",
     )
-    gst_number: str | None = Field(
-        default=None, description="Seller GSTIN, 15-char alphanumeric, e.g. '36AAHFN9185K1Z5'"
-    )
-    gst_rate: str | None = Field(
+    invoice_number: str | None = Field(
         default=None,
-        description="GST rate as a percentage, e.g. '12' (for 12%). If both CGST and SGST are listed, return the combined rate (e.g. CGST 6% + SGST 6% = 12).",
+        description="Invoice / bill number, e.g. 'INV-2026-0001'",
     )
-    grand_total: str | None = Field(
-        default=None, description="Final amount payable, e.g. '11483.00'"
-    )
-    tax_total: str | None = Field(
+    supplier_name: str | None = Field(
         default=None,
-        description="Total tax (CGST + SGST + IGST combined), e.g. '546.90'",
+        description="Seller / supplier company name as printed on the invoice",
     )
     total_qty: str | None = Field(
         default=None,
         description="Total quantity across all line items, e.g. '12.00'",
     )
-    supplier_name: str | None = Field(
+    grand_total: str | None = Field(
         default=None,
-        description="Seller / supplier company name as printed on the invoice, e.g. 'NAKSHATRA CLOTHING'",
+        description="Final amount payable, e.g. '11483.00'",
+    )
+    gst_rate: str | None = Field(
+        default=None,
+        description="GST rate as a percentage, e.g. '18' (for 18%)",
+    )
+    tax_type: str | None = Field(
+        default=None,
+        description=(
+            "Type of GST applied. 'CGST_SGST' (intra-state) or 'IGST' (inter-state). "
+            "Null if neither pattern is present."
+        ),
+    )
+    igst_amount: str | None = Field(
+        default=None,
+        description="IGST amount as a numeric string, e.g. '546.90'. Null if not applicable.",
+    )
+    cgst_amount: str | None = Field(
+        default=None,
+        description="CGST amount as a numeric string, e.g. '273.45'. Null if not applicable.",
+    )
+    sgst_amount: str | None = Field(
+        default=None,
+        description="SGST amount as a numeric string, e.g. '273.45'. Null if not applicable.",
     )
 
     def to_json_dict(self) -> dict:

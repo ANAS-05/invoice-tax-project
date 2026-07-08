@@ -18,6 +18,10 @@ def is_supported_image(path: Path) -> bool:
     return path.suffix.lower() in SUPPORTED_IMAGE_SUFFIXES
 
 
+def is_pdf(path: Path) -> bool:
+    return path.suffix.lower() == ".pdf"
+
+
 def list_images(directory: Path) -> list[Path]:
     """Return supported images in ``directory``, sorted by name."""
     if not directory.is_dir():
